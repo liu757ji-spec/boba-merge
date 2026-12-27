@@ -61,12 +61,13 @@ html,body{height:100%;overflow:hidden;background:#1a0f1e;font-family:system-ui,-
   <h2 id="overTitle">💥 Cup Overflow!</h2>
   <div class="sub" id="overStats"></div>
   <button class="btn gold" id="reviveBtn">📺 Revive — clear the bottom!</button>
+  <button class="btn gold" id="doubleBtn">📺 Double Coins</button>
   <button class="btn" id="againBtn">🔁 Play Again</button>
   <button class="btn alt" id="menuBtn">🏠 Menu</button>
 </div>
 
 <div id="adOverlay"><div style="font-size:52px">📺</div><div style="font-weight:900;font-size:20px">Rewarded Ad</div>
-<div class="small">Placeholder — CrazyGames SDK rewarded ad goes here.<br>Reward in <span id="adCount">3</span>s…</div></div>
+<div class="small">Rewarded ad placeholder (off-platform build).<br>Reward in <span id="adCount">3</span>s…</div></div>
 
 <script>
 "use strict";
@@ -74,6 +75,53 @@ const $=id=>document.getElementById(id);
 const cv=$("cv"),ctx=cv.getContext("2d");
 const rnd=(a,b)=>a+Math.random()*(b-a);
 const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+
+/* ---------- CrazyGames SDK (pre-integrated, inert elsewhere) ----------
+   Loads ONLY on a CrazyGames hostname or ?sdk=crazygames, so GitHub
+   Pages / Poki builds make zero external requests and behave as before.
+   API per docs.crazygames.com SDK v3: SDK.init(), game.loadingStart/
+   loadingStop/gameplayStart/gameplayStop/happytime, ad.requestAd(
+   "rewarded"|"midgame",{adStarted,adFinished,adError}), data.getItem/
+   setItem (localStorage-shaped). Every call is try/catch-guarded. */
+const CG={enabled:false,ready:false,sdk:null,playing:false,lastMidgame:0,loadingDone:false,
+  wanted:(()=>{try{const h=location.hostname||"";
+    return /(^|\.)crazygames\./.test(h)||h.includes("crazygames")||
+      new URLSearchParams(location.search).get("sdk")==="crazygames";}catch(e){return false;}})()};
+function cgCall(fn){ if(!CG.ready||!CG.sdk)return; try{fn(CG.sdk);}catch(e){} }
+function cgGameplayStart(){ if(CG.playing)return; CG.playing=true;
+  cgCall(sdk=>sdk.game&&sdk.game.gameplayStart&&sdk.game.gameplayStart()); }
+function cgGameplayStop(){ if(!CG.playing)return; CG.playing=false;
+  cgCall(sdk=>sdk.game&&sdk.game.gameplayStop&&sdk.game.gameplayStop()); }
+function cgHappy(){ cgCall(sdk=>sdk.game&&sdk.game.happytime&&sdk.game.happytime()); }
+function cgInit(){
+  if(!CG.wanted)return;
+  const boot=()=>{ try{
+    const sdk=window.CrazyGames&&window.CrazyGames.SDK;
+    if(!sdk||typeof sdk.init!=="function")return;
+    CG.sdk=sdk; CG.enabled=true;
+    try{sdk.game&&sdk.game.loadingStart&&sdk.game.loadingStart();}catch(e){}
+    Promise.resolve(sdk.init()).then(()=>{
+      try{ if(sdk.environment==="disabled"){CG.enabled=false;CG.sdk=null;return;} }catch(e){}
+      CG.ready=true;
+      cgDataSyncIn();
+      if(!CG.loadingDone){CG.loadingDone=true;
+        cgCall(s=>s.game&&s.game.loadingStop&&s.game.loadingStop());}
+      if(state==="playing")cgGameplayStart();
+    }).catch(()=>{CG.enabled=false;CG.sdk=null;CG.ready=false;});
+  }catch(e){CG.enabled=false;CG.sdk=null;} };
+  if(window.CrazyGames&&window.CrazyGames.SDK){boot();return;} // platform/mock injected
+  try{ const sc=document.createElement("script");
+    sc.src="https://sdk.crazygames.com/crazygames-sdk-v3.js";
+    sc.onload=boot; sc.onerror=()=>{CG.enabled=false;};
+    document.head.appendChild(sc); }catch(e){}
+}
+function cgDataSyncIn(){ // cloud save wins if present; else push local up
+  if(!CG.ready||!CG.sdk||!CG.sdk.data)return;
+  try{ const r=CG.sdk.data.getItem("boba-merge-save");
+    if(r){ loadSaveRaw(r); checkQuestDay(); renderMenu(); }
+    else CG.sdk.data.setItem("boba-merge-save",JSON.stringify(SAVE));
+  }catch(e){}
+}
 
 /* ---------- tiers: original boba evolution ---------- */
 const TIERS=[
@@ -95,8 +143,16 @@ const MAXT=TIERS.length-1;
 function freshSave(){return{coins:0,best:0,meta:{luck:0,width:0,score:0},muted:false,
  discovered:[0],ach:{},questDate:"",questMerges:0,questDone:false,games:0,totalMerges:0,biggest:0};}
 let SAVE=freshSave();
-try{const s=localStorage.getItem("boba-merge-save");if(s)SAVE=Object.assign(freshSave(),JSON.parse(s));}catch(e){}
-function save(){try{localStorage.setItem("boba-merge-save",JSON.stringify(SAVE));}catch(e){}}
+function loadSaveRaw(r){try{if(!r)return false;const raw=JSON.parse(r);
+ SAVE=Object.assign(freshSave(),raw);
+ SAVE.meta=Object.assign(freshSave().meta,raw.meta||{});
+ if(!Array.isArray(SAVE.discovered))SAVE.discovered=[0];
+ if(!SAVE.ach||typeof SAVE.ach!=="object")SAVE.ach={};
+ return true;}catch(e){return false;}}
+try{loadSaveRaw(localStorage.getItem("boba-merge-save"));}catch(e){}
+function save(){const raw=JSON.stringify(SAVE);
+ try{localStorage.setItem("boba-merge-save",raw);}catch(e){}
+ if(CG.ready&&CG.sdk&&CG.sdk.data){try{CG.sdk.data.setItem("boba-merge-save",raw);}catch(e){}}}
 const META=[
  {id:"luck",icon:"🍀",name:"Lucky Drops",desc:"+chance of bigger starting pearls",base:60},
  {id:"width",icon:"🥤",name:"Wider Cup",desc:"+4% container width / level",base:80},
@@ -188,7 +244,7 @@ window.addEventListener("resize",resize);
 /* ---------- game state ---------- */
 let state="menu",pieces=[],parts=[],floats=[],rings=[];
 let score=0,merges=0,combo=0,bestCombo=0,comboT=0,shake=0,flash=0;
-let curTier=0,nextTier=0,holdTier=-1,aimX=195,aiming=false,dropCd=0,revives=0,overT=0,runCoins=0;
+let curTier=0,nextTier=0,holdTier=-1,aimX=195,aiming=false,dropCd=0,revives=0,overT=0,runCoins=0,coinsDoubled=false;
 let frameEMA=16,quality=1;
 const partPool=[],floatPool=[];
 function rollTier(){const luck=SAVE.meta.luck||0;let t=0;const r=Math.random();
@@ -196,10 +252,10 @@ function rollTier(){const luck=SAVE.meta.luck||0;let t=0;const r=Math.random();
  if(luck&&Math.random()<luck*0.03)t=Math.min(4,t+1);return t;}
 function startGame(){audio();warmSprites();resize();
  pieces=[];parts=[];floats=[];rings=[];score=0;merges=0;combo=0;bestCombo=0;comboT=0;
- revives=1;overT=0;dropCd=0;holdTier=-1;curTier=rollTier();nextTier=rollTier();
+ revives=1;overT=0;dropCd=0;holdTier=-1;coinsDoubled=false;runCoins=0;curTier=rollTier();nextTier=rollTier();
  aimX=vw/2;state="playing";SAVE.games++;save();
  $("menuScreen").classList.add("hidden");$("overScreen").classList.add("hidden");
- updateHUD();bgmStart();}
+ updateHUD();bgmStart();cgGameplayStart();}
 function dropY(){return box.y-34*K;}
 function drop(){if(state!=="playing"||dropCd>0)return;
  const t=TIERS[curTier],r=t.r*K;
@@ -270,6 +326,7 @@ function mergePieces(a,b){a.merged=b.merged=true;
  if(!SAVE.questDone&&SAVE.questMerges>=60){SAVE.questDone=true;SAVE.coins+=80;toast("📅 Daily quest done! +80 🪙");}
  burst(np.x,np.y,t.col,10+nt*4,190+nt*22);addRing(np.x,np.y,r*1.5,t.col);
  addFloat(np.x,np.y-r,"+"+pts+(combo>1?"  x"+combo:""),combo>2?"#ffd43b":"#fff",16+Math.min(14,nt*2));
+ if(nt===MAXT)cgHappy();
  if(nt>=7){shake=Math.max(shake,4+nt);flash=Math.max(flash,0.25);sBig();}
  else sMerge(combo);
  if(combo>=3)showCombo();
@@ -281,24 +338,59 @@ function checkOver(dt){let danger=false;
  for(const p of pieces){if(p.age>1.2&&p.y-p.r<box.y+6&&Math.abs(p.vy)<130&&Math.abs(p.vx)<130){danger=true;break;}}
  overT=danger?overT+dt:Math.max(0,overT-dt*2);
  if(overT>1.4)gameOver();}
-function gameOver(){if(state!=="playing")return;state="over";bgmStop();sOver();
+function gameOver(){if(state!=="playing")return;state="over";bgmStop();cgGameplayStop();sOver();coinsDoubled=false;
  runCoins=Math.round(score/45*(1+0.1*(SAVE.meta.score||0)));
  SAVE.coins+=runCoins;if(score>SAVE.best)SAVE.best=score;save();checkAch();
  $("overStats").innerHTML="Score <b>"+score.toLocaleString()+"</b> · Merges "+merges+
   " · Best combo x"+bestCombo+"<br>+"+runCoins+" 🪙 · Best "+SAVE.best.toLocaleString();
  $("reviveBtn").style.display=revives>0?"block":"none";
+ $("doubleBtn").style.display=runCoins>0?"block":"none";
+ $("doubleBtn").textContent="📺 Double Coins (+"+runCoins+" 🪙)";
  $("overScreen").classList.remove("hidden");renderMenu();}
 function revive(){if(revives<=0)return;revives--;
  // clear bottom 40% of stack + smallest pieces
  const cutY=box.y+box.h*0.58;let cleared=0;
  pieces=pieces.filter(p=>{const kill=p.y>cutY||p.tier<=1;if(kill){cleared++;burst(p.x,p.y,"#ffd43b",8,160);}return!kill;});
  overT=0;state="playing";$("overScreen").classList.add("hidden");
- toast("💥 Cleared "+cleared+" pieces — keep merging!");bgmStart();updateHUD();}
-/* rewarded-ad stub: replace showRewardedAd with CrazyGames SDK */
-function showRewardedAd(cb){const ov=$("adOverlay");ov.style.display="flex";let n=3;
+ toast("💥 Cleared "+cleared+" pieces — keep merging!");bgmStart();cgGameplayStart();updateHUD();}
+/* ---------- ads (opt-in rewarded; midgame only at settlement->menu) ----------
+   CrazyGames SDK when present; otherwise the 3s placeholder (grant).
+   Audio muted during any SDK ad; reward granted ONLY on adFinished. */
+let adBusy=false;
+function adMute(on){try{if(master)master.gain.value=on?0:(SAVE.muted?0:0.9);}catch(e){}}
+function showRewardedAd(kind,grant){
+ if(typeof kind==="function"){grant=kind;kind="reward";}
+ if(adBusy||typeof grant!=="function")return;adBusy=true;bgmStop();
+ if(CG.ready&&CG.sdk&&CG.sdk.ad&&CG.sdk.ad.requestAd){
+  const wasPlaying=CG.playing;cgGameplayStop();let settled=false;
+  const done=ok=>{if(settled)return;settled=true;adBusy=false;adMute(false);
+   if(ok){toast("📺 Ad reward granted: "+kind);grant();}
+   else toast("📺 Ad unavailable — no reward");
+   if(state==="playing"){bgmStart();if(wasPlaying)cgGameplayStart();}};
+  try{CG.sdk.ad.requestAd("rewarded",{
+   adStarted:()=>{adMute(true);bgmStop();},
+   adFinished:()=>done(true),adError:()=>done(false)});}
+  catch(e){done(false);}
+  return;}
+ const ov=$("adOverlay");ov.style.display="flex";let n=3;
  $("adCount").textContent=n;
  const iv=setInterval(()=>{n--;$("adCount").textContent=Math.max(0,n);
-  if(n<=0){clearInterval(iv);ov.style.display="none";cb&&cb();}},1000);}
+  if(n<=0){clearInterval(iv);ov.style.display="none";adBusy=false;
+   toast("📺 Ad reward granted: "+kind);grant();}},1000);}
+/* Midgame: settlement -> menu only, max 1 per 3 min, SDK only, never in play. */
+function maybeMidgameAd(then){
+ const now=Date.now();
+ if(!CG.ready||!CG.sdk||!CG.sdk.ad||!CG.sdk.ad.requestAd||
+    state==="playing"||now-CG.lastMidgame<180000){then();return;}
+ CG.lastMidgame=now;bgmStop();cgGameplayStop();let settled=false;
+ const done=()=>{if(settled)return;settled=true;adMute(false);then();};
+ try{CG.sdk.ad.requestAd("midgame",{
+  adStarted:()=>{adMute(true);bgmStop();},
+  adFinished:done,adError:done});}
+ catch(e){done();}}
+function goMenu(){state="menu";bgmStop();cgGameplayStop();
+ $("overScreen").classList.add("hidden");
+ $("menuScreen").classList.remove("hidden");renderMenu();}
 
 /* ---------- update / draw ---------- */
 function update(dt){if(state!=="playing")return;
@@ -402,14 +494,20 @@ document.addEventListener("keydown",e=>{if(state!=="playing")return;
 $("holdBtn").addEventListener("pointerdown",e=>{e.stopPropagation();audio();swapHold();});
 $("playBtn").onclick=()=>{sClick();startGame();};
 $("againBtn").onclick=()=>{sClick();startGame();};
-$("menuBtn").onclick=()=>{sClick();state="menu";$("overScreen").classList.add("hidden");
- $("menuScreen").classList.remove("hidden");renderMenu();};
-$("reviveBtn").onclick=()=>{sClick();showRewardedAd(revive);};
+$("menuBtn").onclick=()=>{sClick();maybeMidgameAd(goMenu);};
+$("reviveBtn").onclick=()=>{sClick();showRewardedAd("revive",revive);};
+$("doubleBtn").onclick=()=>{sClick();if(coinsDoubled||runCoins<=0)return;
+ showRewardedAd("double coins",()=>{if(coinsDoubled)return;coinsDoubled=true;
+  SAVE.coins+=runCoins;save();renderMenu();
+  $("doubleBtn").style.display="none";
+  $("overStats").innerHTML+=" · 📺 doubled!";
+  toast("📺 +"+runCoins+" 🪙 doubled!");});};
 $("muteBtn").onclick=()=>{SAVE.muted=!SAVE.muted;save();
  if(master)master.gain.value=SAVE.muted?0:0.9;renderMenu();};
 document.addEventListener("pointerdown",()=>audio(),{once:false});
-document.addEventListener("visibilitychange",()=>{if(document.hidden)bgmStop();
- else if(state==="playing")bgmStart();});
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden){bgmStop();cgGameplayStop();}
+ else if(state==="playing"){bgmStart();cgGameplayStart();}});
 
 /* ---------- loop ---------- */
 let lastT=performance.now();
@@ -419,12 +517,17 @@ function loop(now){requestAnimationFrame(loop);
  quality=frameEMA>26?0.4:frameEMA>20?0.65:1;
  dt=Math.min(dt,0.033);
  update(dt);fxUpdate(dt);draw();}
-resize();renderMenu();warmSprites();requestAnimationFrame(loop);
+resize();renderMenu();warmSprites();cgInit();requestAnimationFrame(loop);
 
 window.__game={get state(){return state;},get pieces(){return pieces;},
  get score(){return score;},get merges(){return merges;},get combo(){return combo;},
  get bestCombo(){return bestCombo;},get SAVE(){return SAVE;},get box(){return box;},
- startGame,drop,swapHold,revive,gameOver,physics,update,TIERS,
+ startGame,drop,swapHold,revive,gameOver,physics,update,TIERS,showRewardedAd,maybeMidgameAd,
+ get runCoins(){return runCoins;},get coinsDoubled(){return coinsDoubled;},
+ get revives(){return revives;},
+ cgState:()=>({wanted:CG.wanted,enabled:CG.enabled,ready:CG.ready,
+  playing:CG.playing,lastMidgame:CG.lastMidgame}),
+ cgSetLastMidgame:t=>{CG.lastMidgame=t;},
  setAim:x=>{aimX=x;},setCur:t=>{curTier=t;},
  spawn:(tier,x,y)=>{const r=TIERS[tier].r*K;const p={x:x,y:y,vx:0,vy:0,r:r,tier:tier,age:1,merged:false,pop:0};pieces.push(p);return p;}};
 </script></body></html>
